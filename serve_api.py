@@ -58,12 +58,13 @@ TOK = None
 V2 = None
 
 
-def load_all(base_model: str, lora_dir: str, vowel2cands_path: str):
+# コメントに追加: MiniCPM4 用に trust_remote_code + revision pin を追加 (transformers 4.46.3 互換のため 2aaa97c53d を pin)
+def load_all(base_model: str, lora_dir: str, vowel2cands_path: str, revision: str = "2aaa97c53d"):
     global MODEL, TOK, V2
     with open(vowel2cands_path, "r", encoding="utf-8") as f:
         V2 = json.load(f)
 
-    TOK = AutoTokenizer.from_pretrained(base_model)
+    TOK = AutoTokenizer.from_pretrained(base_model, trust_remote_code=True, revision=revision)
     if TOK.pad_token is None:
         TOK.pad_token = TOK.eos_token
 
@@ -71,9 +72,30 @@ def load_all(base_model: str, lora_dir: str, vowel2cands_path: str):
         base_model,
         torch_dtype=torch.bfloat16,
         device_map="auto",
+        trust_remote_code=True,
+        revision=revision,
     )
     MODEL = PeftModel.from_pretrained(base, lora_dir)
     MODEL.eval()
+
+
+# コメントに追加: 多桁候補番号(例 10〜32)を区別するため、prompt + str(i) のトークン列の対数尤度を合算するスコア。infer_ime.py から移植。
+@torch.no_grad()
+def score_candidate(prompt_ids, num_str: str) -> float:
+    cont_ids = TOK(num_str, add_special_tokens=False)["input_ids"]
+    if not cont_ids:
+        return float("-inf")
+    full_ids = torch.cat(
+        [prompt_ids, torch.tensor([cont_ids], device=prompt_ids.device)], dim=1
+    )
+    out = MODEL(input_ids=full_ids, use_cache=False)  # コメントに追加: MiniCPM4 リモートコードと現 transformers の互換性確保のため use_cache=False
+    logits = out.logits[0]
+    log_probs = torch.log_softmax(logits.float(), dim=-1)
+    base = prompt_ids.shape[1] - 1
+    total = 0.0
+    for k, tid in enumerate(cont_ids):
+        total += log_probs[base + k, tid].item()
+    return total
 
 
 @torch.no_grad()
@@ -83,16 +105,11 @@ def topk_words(ctx_norm: str, vowels: str, k: int, num_cands: int) -> List[str]:
     cands = V2[vowels][:num_cands]
     prompt = build_prompt(ctx_norm, vowels, cands)
 
-    inp = TOK(prompt, return_tensors="pt").to(MODEL.device)
-    out = MODEL(**inp)
-    logits = out.logits[0, -1, :]
-
+    prompt_ids = TOK(prompt, return_tensors="pt").to(MODEL.device)["input_ids"]
     scored = []
     for i in range(1, len(cands) + 1):
-        ids = TOK(str(i), add_special_tokens=False)["input_ids"]
-        if not ids:
-            continue
-        scored.append((i, float(logits[ids[0]].item())))
+        s = score_candidate(prompt_ids, str(i))
+        scored.append((i, s))
 
     scored.sort(key=lambda x: x[1], reverse=True)
     top = [cands[i - 1] for (i, _) in scored[:k]]
@@ -103,8 +120,8 @@ def topk_words(ctx_norm: str, vowels: str, k: int, num_cands: int) -> List[str]:
 def _startup():
     # 必要に応じて env にする
     load_all(
-        base_model="Qwen/Qwen2.5-14B",
-        lora_dir="lora_rerank_out_300k/checkpoint-2000",
+        base_model="openbmb/MiniCPM4-0.5B",
+        lora_dir="project02/lora_out_minicpm4/checkpoint-15500",
         vowel2cands_path="vowel2cands.json",
     )
 
