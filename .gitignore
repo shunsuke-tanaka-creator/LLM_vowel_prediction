@@ -1,0 +1,28 @@
+# Large model / training artifacts
+*.safetensors
+*.pt
+*.bin
+*.ckpt
+
+# Large data files
+*.jsonl.gz
+*.tar.gz
+*.zip
+
+# LoRA / training output dirs
+lora_rerank_out_300k/
+project02/lora_out_minicpm4/
+project02/lora_out_minicpm4_smoke/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
